@@ -1,0 +1,215 @@
+name: CI/CD
+
+# master -> :latest, :<HB>-svthdr<HDR> (moving), :<HB>-svthdr<HDR>-<N> (immutable),
+#           plus the GitHub Release <HB>-svthdr<HDR> carrying the source bundle
+# other branches -> :beta
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+  # Weekly rebuild so the published image picks up Ubuntu security updates
+  # even when nothing in the repo changed. Runs before the apps' own weekly
+  # rebuilds (Mondays 04:00 UTC), which then pull the refreshed tag.
+  # Scheduled runs always use the default branch, so they publish.
+  schedule:
+    - cron: '0 2 * * 1'   # Mondays 02:00 UTC
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/txcjulian/handbrake-base
+
+jobs:
+  unit-test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Run tests
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest tests -q
+
+  # Builds the image once, proves both HandBrake builds encode and that the
+  # HDR one really links SVT-AV1-HDR, and only then publishes that same build.
+  build-test-publish:
+    name: Build, encode test, publish
+    runs-on: ubuntu-latest
+    needs: unit-test
+    permissions:
+      contents: write   # the source-bundle release
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      # The Dockerfile's ARG defaults are the single source of truth.
+      - name: Read versions
+        id: v
+        run: |
+          hb=$(sed -n 's/^ARG HANDBRAKE_VERSION=//p' Dockerfile)
+          hdr=$(sed -n 's/^ARG SVT_AV1_HDR_VERSION=//p' Dockerfile)
+          test -n "$hb" && test -n "$hdr"
+          {
+            echo "hb=$hb"
+            echo "hdr=$hdr"
+            echo "version=$hb-svthdr$hdr"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # linux/amd64 only: NVENC/QSV/VCE are amd64-only, and an emulated arm64
+      # HandBrake compile would take hours. The consumers are amd64 too.
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64
+          load: true
+          tags: handbrake-base:ci
+          # Always resolve the newest ubuntu:26.04 rather than a cached digest.
+          pull: true
+          # Two HandBrake compiles are slow cold. The weekly scheduled run
+          # skips the cache on purpose: cached apt layers would otherwise keep
+          # shipping last week's packages, defeating the security rebuild.
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # A real encode per binary. The SVT banner line proves which library
+      # each binary links: a build that silently fell back to mainline
+      # SVT-AV1 must never be published as the HDR build.
+      - name: Encode with both builds
+        env:
+          HDR: ${{ steps.v.outputs.hdr }}
+        run: |
+          set -eux
+          mkdir -p /tmp/e2e && chmod 777 /tmp/e2e
+          ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=2:size=128x128:rate=10 \
+            -pix_fmt yuv420p /tmp/e2e/sample.mp4
+          docker run --rm -v /tmp/e2e:/w handbrake-base:ci HandBrakeCLI \
+            -e svt_av1 -q 35 --encoder-preset 12 -i /w/sample.mp4 -o /w/stock.mkv > /tmp/e2e/stock.log 2>&1
+          docker run --rm -v /tmp/e2e:/w handbrake-base:ci HandBrakeCLI-hdr \
+            -e svt_av1_10bit -q 35 --encoder-preset 12 -i /w/sample.mp4 -o /w/hdr.mkv > /tmp/e2e/hdr.log 2>&1
+          test -s /tmp/e2e/stock.mkv && test -s /tmp/e2e/hdr.mkv
+          grep -E 'SVT \[version\]:\s+SVT-AV1 Encoder Lib v' /tmp/e2e/stock.log
+          # (`! grep` would not trip `set -e`, so spell the failure out.)
+          if grep -q 'SVT-AV1-HDR' /tmp/e2e/stock.log; then echo "stock build links SVT-AV1-HDR" >&2; exit 1; fi
+          grep -F "SVT-AV1-HDR Encoder Lib v${HDR}" /tmp/e2e/hdr.log
+
+      - name: Encode logs
+        if: always()
+        run: tail -n 40 /tmp/e2e/stock.log /tmp/e2e/hdr.log || true
+
+      - name: Check encoders.json against the binaries
+        run: |
+          docker run --rm handbrake-base:ci cat /usr/local/share/handbrake/encoders.json > /tmp/encoders.json
+          python3 scripts/check_encoders_json.py /tmp/encoders.json \
+            --handbrake-version "${{ steps.v.outputs.hb }}" \
+            --svt-hdr-version "${{ steps.v.outputs.hdr }}" \
+            --probe --run-prefix "docker run --rm handbrake-base:ci"
+
+      - name: Check license notices
+        run: |
+          docker run --rm handbrake-base:ci sh -c '
+            set -eu
+            d=/usr/local/share/licenses/handbrake-base
+            test -s $d/NOTICE.md
+            test -s $d/handbrake/COPYING
+            for f in LICENSE.md LICENSE-BSD2.md PATENTS.md; do find $d/hdr/svt-av1 -name $f | grep -q .; done
+            ls $d/stock $d/hdr'
+
+      # GPLv2 section 3: the complete corresponding source of both binaries.
+      - name: Build source bundle
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: source
+          platforms: linux/amd64
+          outputs: type=local,dest=out
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha
+
+      - name: Check source bundle
+        run: |
+          ls -la out/
+          f="out/handbrake-base-${{ steps.v.outputs.version }}-source.tar.xz"
+          test "$(stat -c %s "$f")" -gt 1000000
+
+      - name: Compute build number
+        id: build
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # Fails on anything but "repository not found", so a registry
+          # hiccup can never restart the count and overwrite immutable tags.
+          tags=$(sh .github/scripts/registry-tags.sh "$IMAGE")
+          build=$(printf '%s\n' "$tags" | sh .github/scripts/next-build-number.sh "${{ steps.v.outputs.version }}")
+          echo "Build ${{ steps.v.outputs.version }}-$build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Re-runs build-push-action against the same cache, so this is an export
+      # of the image just tested rather than a second compile.
+      - name: Publish image
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ github.ref == 'refs/heads/master' && format('{0}:latest', env.IMAGE) || format('{0}:beta', env.IMAGE) }}
+            ${{ github.ref == 'refs/heads/master' && format('{0}:{1}', env.IMAGE, steps.v.outputs.version) || '' }}
+            ${{ github.ref == 'refs/heads/master' && format('{0}:{1}-{2}', env.IMAGE, steps.v.outputs.version, steps.build.outputs.build) || '' }}
+          cache-from: type=gha
+
+      # The release named after the moving tag carries the source bundle; the
+      # asset is replaced on every rebuild of that version. Creating the
+      # release creates its git tag (the only git tag this repo uses).
+      - name: Publish source bundle
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.version }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "handbrake-base $TAG" \
+              --notes "Complete corresponding source for ghcr.io/txcjulian/handbrake-base:$TAG (HandBrake ${{ steps.v.outputs.hb }} and SVT-AV1-HDR ${{ steps.v.outputs.hdr }}). See NOTICE.md in the image."
+          fi
+          gh release upload "$TAG" out/handbrake-base-"$TAG"-source.tar.xz --clobber

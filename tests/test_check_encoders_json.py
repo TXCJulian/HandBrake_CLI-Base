@@ -65,3 +65,31 @@ def test_parse_encoder_block_reads_indented_names():
         "   -q, --quality <float>   Set video quality\n"
     )
     assert check.parse_encoder_block(help_text) == ["svt_av1", "svt_av1_10bit"]
+
+
+def test_probe_through_a_run_prefix_skips_the_local_file_check(monkeypatch):
+    seen = []
+    help_text = (
+        "   -e, --encoder <string>  Select video encoder:\n"
+        "                               svt_av1\n"
+        "                               svt_av1_10bit\n"
+        "   -q, --quality <float>   Set video quality\n"
+    )
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(cmd)
+        return type("R", (), {"stdout": help_text, "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(check.subprocess, "run", fake_run)
+    assert check.probe(VALID, run_prefix=["docker", "run", "--rm", "img"]) == []
+    assert seen == [["docker", "run", "--rm", "img", HDR, "--help"]]
+
+
+def test_probe_reports_an_encoder_the_binary_lacks(monkeypatch):
+    help_text = "   -e, --encoder <string>  Select video encoder:\n                               x264\n   -q\n"
+    monkeypatch.setattr(
+        check.subprocess, "run",
+        lambda cmd, **_k: type("R", (), {"stdout": help_text, "stderr": "", "returncode": 0})(),
+    )
+    problems = check.probe(VALID, run_prefix=["docker", "run", "--rm", "img"])
+    assert any("svt_av1_10bit" in p for p in problems)

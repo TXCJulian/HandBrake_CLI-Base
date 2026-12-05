@@ -7,7 +7,11 @@ checks that every mapped binary exists and actually offers the real encoder
 it is mapped to, so a virtual encoder can never point at nothing.
 
 Usage:
-    check_encoders_json.py <path> --handbrake-version X --svt-hdr-version Y [--probe]
+    check_encoders_json.py <path> --handbrake-version X --svt-hdr-version Y
+        [--probe [--run-prefix "docker run --rm IMAGE"]]
+
+--run-prefix runs each binary through that command (e.g. inside the image,
+which has no Python of its own) instead of on this machine.
 """
 
 import argparse
@@ -84,19 +88,25 @@ def validate(doc: object, handbrake_version: str, svt_hdr_version: str) -> list[
     return problems
 
 
-def probe(doc: dict) -> list[str]:
-    """Problems found by running each mapped binary's ``--help``."""
+def probe(doc: dict, run_prefix: list[str] | None = None) -> list[str]:
+    """Problems found by running each mapped binary's ``--help``.
+
+    With *run_prefix* the binaries run through it (inside the image), so
+    their presence is proven by running them rather than by a local file
+    check.
+    """
     problems: list[str] = []
     offered: dict[str, list[str]] = {}
     for name, entry in doc["virtual_encoders"].items():
         binary, encoder = entry["binary"], entry["encoder"]
         if binary not in offered:
-            if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+            if not run_prefix and not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
                 problems.append(f"{name!r}: binary {binary} is missing or not executable")
                 offered[binary] = []
                 continue
             done = subprocess.run(
-                [binary, "--help"], capture_output=True, text=True, errors="replace", check=False
+                [*(run_prefix or []), binary, "--help"],
+                capture_output=True, text=True, errors="replace", check=False,
             )
             offered[binary] = parse_encoder_block(done.stdout + "\n" + done.stderr)
         if encoder not in offered[binary]:
@@ -110,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--handbrake-version", required=True)
     parser.add_argument("--svt-hdr-version", required=True)
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--run-prefix", default="", help="command to run each binary through")
     args = parser.parse_args(argv)
     try:
         with open(args.path, encoding="utf-8") as fh:
@@ -119,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     problems = validate(doc, args.handbrake_version, args.svt_hdr_version)
     if not problems and args.probe:
-        problems = probe(doc)
+        problems = probe(doc, run_prefix=args.run_prefix.split() or None)
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:
