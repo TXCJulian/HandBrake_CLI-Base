@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "handbrake_version": "@HANDBRAKE_VERSION@",
+  "svt_av1_hdr_version": "@SVT_AV1_HDR_VERSION@",
+  "default_binary": "/usr/local/bin/HandBrakeCLI",
+  "virtual_encoders": {
+    "svt_av1_hdr":       { "binary": "/usr/local/bin/HandBrakeCLI-hdr", "encoder": "svt_av1" },
+    "svt_av1_hdr_10bit": { "binary": "/usr/local/bin/HandBrakeCLI-hdr", "encoder": "svt_av1_10bit" }
+  }
+}

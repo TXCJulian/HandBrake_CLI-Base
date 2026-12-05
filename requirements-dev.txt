@@ -1,0 +1,2 @@
+# Test-only dependency; the image itself needs no Python.
+pytest==9.1.1
