@@ -70,8 +70,13 @@ RUN set -eux; \
     fi; \
     ./configure --launch-jobs="$(nproc)" --launch --disable-gtk --enable-libdovi ${GPU_FLAGS}
 # Copied only now, so editing the script does not invalidate the compile.
-COPY scripts/collect-licenses.sh /usr/local/lib/hb-base/
+COPY scripts/collect-licenses.sh scripts/collect-crates.sh /usr/local/lib/hb-base/
+# libdovi's Rust crates are linked statically: their notices ship with the
+# binary and their .crate archives land in /src/crates-libdovi, which the
+# source bundle below picks up with the rest of the stock tree.
 RUN sh /usr/local/lib/hb-base/collect-licenses.sh build/contrib /licenses/stock \
+    && sh /usr/local/lib/hb-base/collect-crates.sh build/contrib/libdovi/*/ \
+         /licenses/stock/libdovi-crates /src/crates-libdovi \
     && mkdir -p /licenses/handbrake \
     && cp COPYING LICENSE AUTHORS.markdown THANKS.markdown /licenses/handbrake/
 
@@ -89,12 +94,16 @@ COPY scripts/swap-svt-av1.sh /usr/local/lib/hb-base/
 RUN sh /usr/local/lib/hb-base/swap-svt-av1.sh "${SVT_AV1_HDR_VERSION}" "${SVT_AV1_HDR_SHA256}"
 RUN ./configure --launch-jobs="$(nproc)" --launch --disable-gtk --enable-libdovi \
       --disable-x265 --disable-nvenc --disable-qsv --disable-vce
-COPY scripts/collect-licenses.sh /usr/local/lib/hb-base/
-RUN sh /usr/local/lib/hb-base/collect-licenses.sh build/contrib /licenses/hdr
+COPY scripts/collect-licenses.sh scripts/collect-crates.sh /usr/local/lib/hb-base/
+# Same libdovi version as stock, so its crate archives are not packed twice.
+RUN sh /usr/local/lib/hb-base/collect-licenses.sh build/contrib /licenses/hdr \
+    && sh /usr/local/lib/hb-base/collect-crates.sh build/contrib/libdovi/*/ \
+         /licenses/hdr/libdovi-crates /tmp/crates-libdovi
 
 # ---- corresponding source (GPLv2 section 3) ---------------------------------
 # The stock tree with every contrib tarball it fetched, plus the SVT-AV1-HDR
-# tarball and the exact edits that turn the stock tree into the HDR one. The
+# tarball, the exact edits that turn the stock tree into the HDR one, and
+# libdovi's statically linked Rust crates (crates-libdovi/). The
 # HDR build's other tarballs are a subset of the stock build's. Exported by CI
 # (--target source) and attached to the GitHub Release of this version.
 FROM deps AS source-pack
@@ -177,7 +186,10 @@ RUN set -eu; \
     for f in LICENSE.md LICENSE-BSD2.md PATENTS.md; do \
       find /usr/local/share/licenses/handbrake-base/hdr -name "$f" | grep -q . ; \
     done; \
-    test -s /usr/local/share/licenses/handbrake-base/handbrake/COPYING
+    test -s /usr/local/share/licenses/handbrake-base/handbrake/COPYING; \
+    for v in stock hdr; do \
+      ls /usr/local/share/licenses/handbrake-base/$v/libdovi-crates | grep -q . ; \
+    done
 
 LABEL org.opencontainers.image.title="handbrake-base" \
       org.opencontainers.image.description="HandBrakeCLI (stock) and HandBrakeCLI-hdr (SVT-AV1-HDR) for the HandBrake services" \

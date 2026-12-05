@@ -20,7 +20,9 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a master run halfway through publishing (image without
+  # its source release, or a half-pushed tag set); branch runs may be.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -141,6 +143,7 @@ jobs:
             test -s $d/NOTICE.md
             test -s $d/handbrake/COPYING
             for f in LICENSE.md LICENSE-BSD2.md PATENTS.md; do find $d/hdr/svt-av1 -name $f | grep -q .; done
+            ls $d/stock/libdovi-crates $d/hdr/libdovi-crates | grep -q .
             ls $d/stock $d/hdr'
 
       # GPLv2 section 3: the complete corresponding source of both binaries.
@@ -151,7 +154,8 @@ jobs:
           target: source
           platforms: linux/amd64
           outputs: type=local,dest=out
-          no-cache: ${{ github.event_name == 'schedule' }}
+          # No no-cache here: the runtime build above already compiled fresh
+          # on schedule and seeded the cache; skipping it would compile twice.
           cache-from: type=gha
 
       - name: Check source bundle
@@ -159,6 +163,10 @@ jobs:
           ls -la out/
           f="out/handbrake-base-${{ steps.v.outputs.version }}-source.tar.xz"
           test "$(stat -c %s "$f")" -gt 1000000
+          # Listed to a file: with pipefail, grep -q quitting early would
+          # make tar die of SIGPIPE and fail the step.
+          tar -tJf "$f" > /tmp/bundle.txt
+          grep -q '/HandBrake/crates-libdovi/.*\.crate$' /tmp/bundle.txt
 
       - name: Compute build number
         id: build
@@ -174,6 +182,22 @@ jobs:
           build=$(printf '%s\n' "$tags" | sh .github/scripts/next-build-number.sh "${{ steps.v.outputs.version }}")
           echo "Build ${{ steps.v.outputs.version }}-$build"
           echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # The release named after the moving tag carries the source bundle; the
+      # asset is replaced on every rebuild of that version. Creating the
+      # release creates its git tag (the only git tag this repo uses). Runs
+      # before the image push, so no published image lacks its source.
+      - name: Publish source bundle
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.version }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "handbrake-base $TAG" \
+              --notes "Complete corresponding source for ghcr.io/txcjulian/handbrake-base:$TAG (HandBrake ${{ steps.v.outputs.hb }} and SVT-AV1-HDR ${{ steps.v.outputs.hdr }}). See NOTICE.md in the image."
+          fi
+          gh release upload "$TAG" out/handbrake-base-"$TAG"-source.tar.xz --clobber
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
@@ -198,18 +222,3 @@ jobs:
             ${{ github.ref == 'refs/heads/master' && format('{0}:{1}', env.IMAGE, steps.v.outputs.version) || '' }}
             ${{ github.ref == 'refs/heads/master' && format('{0}:{1}-{2}', env.IMAGE, steps.v.outputs.version, steps.build.outputs.build) || '' }}
           cache-from: type=gha
-
-      # The release named after the moving tag carries the source bundle; the
-      # asset is replaced on every rebuild of that version. Creating the
-      # release creates its git tag (the only git tag this repo uses).
-      - name: Publish source bundle
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.v.outputs.version }}
-        run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "handbrake-base $TAG" \
-              --notes "Complete corresponding source for ghcr.io/txcjulian/handbrake-base:$TAG (HandBrake ${{ steps.v.outputs.hb }} and SVT-AV1-HDR ${{ steps.v.outputs.hdr }}). See NOTICE.md in the image."
-          fi
-          gh release upload "$TAG" out/handbrake-base-"$TAG"-source.tar.xz --clobber
