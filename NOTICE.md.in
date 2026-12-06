@@ -1,0 +1,40 @@
+# handbrake-base @HANDBRAKE_VERSION@-svthdr@SVT_AV1_HDR_VERSION@ — third-party notices
+
+This image contains software by third parties, redistributed under their licenses.
+The license and notice files are in this directory:
+
+| Path | Contents |
+| --- | --- |
+| `handbrake/` | HandBrake's `COPYING` (GNU GPL v2), `LICENSE`, `AUTHORS.markdown`, `THANKS.markdown` |
+| `stock/<module>/` | License files of every library HandBrake bundles into `/usr/local/bin/HandBrakeCLI` |
+| `hdr/<module>/` | The same for `/usr/local/bin/HandBrakeCLI-hdr`; `hdr/svt-av1/` holds SVT-AV1-HDR's |
+| `stock/libdovi-crates/`, `hdr/libdovi-crates/` | License files of the Rust crates libdovi links into each binary, one directory per crate |
+
+## What is in it
+
+- **HandBrake @HANDBRAKE_VERSION@** (<https://handbrake.fr>): GNU General Public License v2 (`handbrake/COPYING`).
+  Both binaries statically link GPL code (x264 in both, x265 in the stock one), so each binary as a whole is
+  distributed under the GPL v2.
+- **SVT-AV1-HDR @SVT_AV1_HDR_VERSION@** (<https://github.com/juliobbv-p/svt-av1-hdr>), in `HandBrakeCLI-hdr`:
+  BSD 3-Clause Clear License (`hdr/svt-av1/**/LICENSE.md`), some files BSD 2-Clause (`LICENSE-BSD2.md`), and the
+  Alliance for Open Media Patent License 1.0 (`PATENTS.md`). Copyright (c) the Alliance for Open Media and
+  contributors.
+- **SVT-AV1** (mainline, as bundled by HandBrake), in `HandBrakeCLI`: same licenses (`stock/svt-av1/`).
+- **Every other bundled library** (FFmpeg, dav1d, x265, libdovi, libdvdread, libdvdnav, libbluray, zimg, libvpl,
+  NVIDIA and AMD headers, …): see its directory under `stock/` and `hdr/`.
+- **Rust crates statically linked through libdovi** (MIT, Apache-2.0 and similar): see `stock/libdovi-crates/` and
+  `hdr/libdovi-crates/`.
+- **Ubuntu packages**: see `/usr/share/doc/<package>/copyright`.
+
+This image is not affiliated with or endorsed by the Alliance for Open Media, the HandBrake Team, or the authors of
+SVT-AV1-HDR.
+
+## Source code
+
+The complete corresponding source for both binaries (HandBrake source tree, every bundled library's source tarball,
+libdovi's Rust crates, the SVT-AV1-HDR source tarball and the exact changes made to build it) is published with this version:
+
+<https://github.com/TXCJulian/HandBrake_CLI-Base/releases/tag/@HANDBRAKE_VERSION@-svthdr@SVT_AV1_HDR_VERSION@>
+
+The build files that produce this image (Dockerfile, scripts) are MIT-licensed:
+<https://github.com/TXCJulian/HandBrake_CLI-Base>.
