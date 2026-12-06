@@ -1,9 +1,6 @@
 # HandBrake CLI Base
 
-Base image for the HandBrake services
-([HandBrake_Video-Encoder](https://github.com/TXCJulian/HandBrake_Video-Encoder),
-[HandBrake_Preset-Compare](https://github.com/TXCJulian/HandBrake_Preset-Compare)). It builds HandBrake once,
-so the apps only add their own code on top, and it ships two builds side by side:
+Base Handbrake Container used for other Projects.
 
 | Path | What it is |
 | --- | --- |
